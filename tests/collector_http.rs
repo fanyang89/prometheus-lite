@@ -153,6 +153,108 @@ async fn start(
 }
 
 #[tokio::test]
+async fn embedded_ui_and_retained_catalog_survive_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_exporter, url, exporter_task) = exporter().await?;
+    let mut config = Config::try_parse_from(["prom-lite", &url])?;
+    config.data_dir = root.path().join("data");
+    config.interval = Duration::from_millis(30);
+    let client = Client::builder().no_proxy().build()?;
+    let (base, stop, task) = start(config.clone()).await?;
+    wait_target(&client, &base, 0, true).await?;
+    let response = client.get(&base).send().await?.error_for_status()?;
+    ensure!(response.headers()["content-type"] == "text/html; charset=utf-8");
+    ensure!(response.headers()["cache-control"] == "no-cache");
+    let html = response.text().await?;
+    ensure!(html.contains("<title>prom-lite</title>"));
+    let asset = html
+        .split("src=\"")
+        .nth(1)
+        .context("missing embedded script")?
+        .split('"')
+        .next()
+        .unwrap();
+    let response = client
+        .get(format!("{base}{asset}"))
+        .send()
+        .await?
+        .error_for_status()?;
+    ensure!(response.headers()["content-type"] == "text/javascript; charset=utf-8");
+    ensure!(response.headers()["cache-control"] == "public, max-age=31536000, immutable");
+    ensure!(response.bytes().await?.len() > 1000);
+    let licenses = client
+        .get(format!("{base}/licenses.txt"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    ensure!(
+        licenses.contains("VictoriaMetrics")
+            && licenses.contains("uplot")
+            && licenses.contains("preact")
+    );
+    for path in ["/assets/missing.js", "/api/v1/unknown", "/not-a-page"] {
+        ensure!(client.get(format!("{base}{path}")).send().await?.status() == 404);
+    }
+    let names = json(&client, format!("{base}/api/v1/label/__name__/values")).await?;
+    ensure!(
+        names["data"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::String("counter".into()))
+    );
+    let narrow = json(
+        &client,
+        format!("{base}/api/v1/label/__name__/values?match%5B%5D=counter"),
+    )
+    .await?;
+    ensure!(narrow["data"] == serde_json::json!(["counter"]));
+    let labels = json(&client, format!("{base}/api/v1/labels?match%5B%5D=up")).await?;
+    ensure!(labels["data"] == serde_json::json!(["__name__", "instance", "job"]));
+    let jobs = json(
+        &client,
+        format!("{base}/api/v1/label/job/values?match%5B%5D=up"),
+    )
+    .await?;
+    ensure!(jobs["data"] == serde_json::json!(["prom-lite"]));
+    let missing = json(&client, format!("{base}/api/v1/label/missing/values")).await?;
+    ensure!(missing["data"] == serde_json::json!([]));
+    let limited = json(
+        &client,
+        format!("{base}/api/v1/label/__name__/values?limit=1"),
+    )
+    .await?;
+    ensure!(limited["data"].as_array().unwrap().len() == 1 && limited["warnings"].is_array());
+    for suffix in [
+        "limit=0",
+        "limit=1001",
+        "start=0",
+        "match%5B%5D=sum(up)",
+        "match%5B%5D=up%5B5m%5D",
+        "match%5B%5D=%7B",
+    ] {
+        let response = client
+            .get(format!("{base}/api/v1/labels?{suffix}"))
+            .send()
+            .await?;
+        ensure!(response.status() == 400, "{suffix}");
+        let body: Value = serde_json::from_slice(&response.bytes().await?)?;
+        ensure!(body["status"] == "error");
+    }
+    stop.send(()).unwrap();
+    task.await??;
+    let (base, stop, task) = start(config).await?;
+    let reopened = json(&client, format!("{base}/api/v1/label/__name__/values")).await?;
+    ensure!(reopened == names);
+    ensure!(client.get(&base).send().await?.status() == 200);
+    stop.send(()).unwrap();
+    task.await??;
+    exporter_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn collects_dynamic_metrics_failures_limits_and_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (exporter, url, exporter_task) = exporter().await?;

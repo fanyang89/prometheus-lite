@@ -10,7 +10,7 @@ async fn main() -> Result<()> {
         .await
         .context("cannot bind listen address")?;
     eprintln!(
-        "prom-lite listening on http://{} (raw history only; no PromQL)",
+        "prom-lite listening on http://{} (web UI and query API)",
         listener.local_addr()?
     );
     run(config, listener, shutdown()).await

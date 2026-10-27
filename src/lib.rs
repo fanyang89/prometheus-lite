@@ -4,3 +4,4 @@ pub mod collector;
 pub mod exposition;
 pub mod promql;
 pub mod store;
+mod webui;

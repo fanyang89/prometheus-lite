@@ -17,7 +17,10 @@ usage, compressed persistent storage, and commonly used PromQL expressions.
 sparse Fjall + zstd store. It supports durable writes/recovery, cardinality and
 scrape limits, automatic expiry, target status, bounded raw-history queries and
 crate-backed PromQL instant/range queries. It is **not a Prometheus replacement**:
-full compatibility, Grafana integration, rules, remote write and a UI are not implemented.
+full compatibility, Grafana integration, rules and remote write are not implemented.
+An embedded [web UI](webui/README.md), reusing trimmed VMUI chart components,
+provides query/chart/table views, retained-catalog completion and collector status.
+Open `http://127.0.0.1:9090/` after starting the collector; no Node runtime is needed.
 
 The MVP boundary is a standalone local collector: explicit exporters, bounded
 scrapes, dynamic identities, durable history/recovery, automatic retention and

@@ -35,6 +35,10 @@ return 500 (`internal`). Limit failures never return unmarked partial data.
 Only GET is implemented; POST, timeout, limit, stats and other Prometheus API
 options are not implemented. This does not provide complete Grafana compatibility.
 
+The embedded [web UI](../webui/README.md) uses these query endpoints. Separate
+retained-catalog label discovery endpoints support bounded `limit` and one
+`match[]`; they do not implement historical time filtering or HELP/TYPE metadata.
+
 ## Replaceable storage
 
 `prometheus_lite::promql::Query::execute` accepts `Arc<dyn tsink::Storage>`.

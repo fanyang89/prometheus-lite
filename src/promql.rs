@@ -290,6 +290,75 @@ fn float(value: f64) -> String {
     }
 }
 
+/// Retained-identity discovery only: no sample/time-range scan or claimed metadata.
+pub(crate) fn discover(
+    identities: Vec<crate::exposition::Series>,
+    selector: Option<&str>,
+    label: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    ensure!(
+        (1..=1000).contains(&limit),
+        "discovery limit must be 1..1000"
+    );
+    let selection = if let Some(selector) = selector {
+        let query = Query::new(selector, 0, 0, None)?;
+        ensure!(
+            matches!(tsink::promql::parse(selector)?, Expr::VectorSelector(_)),
+            "match[] must be a single instant-vector selector"
+        );
+        query.selectors.into_iter().next().unwrap()
+    } else {
+        SeriesSelection::default()
+    };
+    let catalog = Snapshot {
+        rows: identities
+            .into_iter()
+            .map(|s| {
+                (
+                    MetricSeries {
+                        name: s.metric,
+                        labels: s
+                            .labels
+                            .into_iter()
+                            .map(|(k, v)| Label::new(k, v))
+                            .collect(),
+                    },
+                    Vec::new(),
+                )
+            })
+            .collect(),
+    };
+    let mut values = BTreeSet::new();
+    let mut truncated = false;
+    for series in catalog.select_series(&selection)? {
+        let items = match label {
+            Some("__name__") => vec![series.name],
+            Some(label) => series
+                .labels
+                .into_iter()
+                .filter(|l| l.name == label)
+                .map(|l| l.value)
+                .collect(),
+            None => std::iter::once("__name__".to_owned())
+                .chain(series.labels.into_iter().map(|l| l.name))
+                .collect(),
+        };
+        for item in items {
+            values.insert(item);
+            if values.len() > limit {
+                values.pop_last();
+                truncated = true;
+            }
+        }
+    }
+    let mut result = json!({"status":"success", "data":values});
+    if truncated {
+        result["warnings"] = json!(["Discovery results truncated; narrow the metric selector."]);
+    }
+    Ok(result)
+}
+
 fn matrix_or_string(expr: &Expr) -> bool {
     match expr {
         Expr::MatrixSelector(_) | Expr::StringLiteral(_) => true,

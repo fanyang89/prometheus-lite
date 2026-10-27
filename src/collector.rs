@@ -322,6 +322,66 @@ async fn targets(State(app): State<App>) -> Json<Vec<Target>> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DiscoveryQuery {
+    #[serde(rename = "match[]")]
+    selector: Option<String>,
+    #[serde(default = "discovery_limit")]
+    limit: usize,
+}
+fn discovery_limit() -> usize {
+    1000
+}
+
+async fn discovery(
+    app: App,
+    query: std::result::Result<Query<DiscoveryQuery>, axum::extract::rejection::QueryRejection>,
+    label: Option<String>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let query = query
+        .map_err(|e| promql_error(StatusCode::BAD_REQUEST, "bad_data", e))?
+        .0;
+    let permit = app.queries.clone().try_acquire_owned().map_err(|_| {
+        promql_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "execution",
+            "one query is already running",
+        )
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let identities = app
+            .store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("storage lock poisoned"))?
+            .identities()?;
+        crate::promql::discover(
+            identities,
+            query.selector.as_deref(),
+            label.as_deref(),
+            query.limit,
+        )
+    })
+    .await
+    .map_err(|e| promql_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e))?
+    .map(Json)
+    .map_err(|e| promql_error(StatusCode::BAD_REQUEST, "bad_data", e))
+}
+async fn label_names(
+    State(app): State<App>,
+    query: std::result::Result<Query<DiscoveryQuery>, axum::extract::rejection::QueryRejection>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    discovery(app, query, None).await
+}
+async fn label_values(
+    State(app): State<App>,
+    axum::extract::Path(label): axum::extract::Path<String>,
+    query: std::result::Result<Query<DiscoveryQuery>, axum::extract::rejection::QueryRejection>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    discovery(app, query, Some(label)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InstantQuery {
     query: String,
     time: Option<String>,
@@ -558,6 +618,12 @@ pub async fn run(
         }
     });
     let router = Router::new()
+        .route("/", get(crate::webui::asset))
+        .route("/index.html", get(crate::webui::asset))
+        .route("/licenses.txt", get(crate::webui::asset))
+        .route("/assets/{*path}", get(crate::webui::asset))
+        .route("/api/v1/labels", get(label_names))
+        .route("/api/v1/label/{label}/values", get(label_values))
         .route("/api/v1/query", get(instant_query))
         .route("/api/v1/query_range", get(range_query))
         .route("/api/history", get(history))
