@@ -1,0 +1,105 @@
+{
+  "date": "2026-10-27",
+  "crate": "tsink",
+  "version": "0.10.2",
+  "status": "not_accepted_for_low_memory_target",
+  "environment": {
+    "platform": "linux-x86_64",
+    "cpu": "AMD Ryzen 9 9955HX 16-Core Processor",
+    "rustc": "1.99.1",
+    "profile": "release",
+    "write_workers": 2,
+    "wal_sync": "per-append",
+    "retention_enforced_during_load": false,
+    "ingestion": "accelerated, not real-time paced"
+  },
+  "runs": [
+    {
+      "name": "full-target-128-mib-8-heads",
+      "filesystem": "tmpfs",
+      "series": 10000,
+      "requested_rounds": 20160,
+      "interval_secs": 30,
+      "chunk_points": 120,
+      "max_partition_heads": 8,
+      "memory_budget_bytes": 134217728,
+      "completed": false,
+      "error_round_zero_based": 189,
+      "error_required_bytes": 136773681,
+      "peak_rss_kib_gnu_time": 508104,
+      "wall_secs_gnu_time": 79.41
+    },
+    {
+      "name": "full-target-128-mib-1-head",
+      "filesystem": "tmpfs",
+      "series": 10000,
+      "requested_rounds": 20160,
+      "interval_secs": 30,
+      "chunk_points": 120,
+      "max_partition_heads": 1,
+      "memory_budget_bytes": 134217728,
+      "completed": false,
+      "error_round_zero_based": 187,
+      "error_required_bytes": 136481638,
+      "peak_rss_kib_gnu_time": 507844,
+      "wall_secs_gnu_time": 79.18
+    },
+    {
+      "name": "short-history-256-mib",
+      "filesystem": "NVMe-backed Btrfs",
+      "series": 10000,
+      "rounds": 240,
+      "interval_secs": 30,
+      "chunk_points": 120,
+      "max_partition_heads": 1,
+      "memory_budget_bytes": 268435456,
+      "completed": true,
+      "samples": 2400000,
+      "ingest_elapsed_secs": 14.640886262,
+      "ingest_rss_bytes": 692031488,
+      "closed_elapsed_secs": 22.466475591,
+      "closed_disk_logical_bytes": 20238645,
+      "closed_disk_allocated_bytes": 20770816,
+      "closed_wal_bytes": 0,
+      "peak_rss_kib_gnu_time": 1032872,
+      "reopen_elapsed_secs": 0.166026576,
+      "boundary_verification": "sampled first/last values for IDs 0 through 3",
+      "query": {
+        "expression": "sum by (instance) (rate(requests_total[5m]))",
+        "range_secs": 3600,
+        "step_secs": 300,
+        "elapsed_secs": 0.109537158,
+        "output_series": 10,
+        "output_points": 130,
+        "process_high_water_rss_bytes": 145571840
+      },
+      "filtered_query": {
+        "expression": "rate(requests_total{job=\"probe\",instance=\"exporter-0:9100\",id=\"0\",generation=\"0\"}[5m])",
+        "range_secs": 3600,
+        "step_secs": 300,
+        "elapsed_secs": 0.054277569,
+        "output_series": 1,
+        "output_points": 13,
+        "process_high_water_rss_bytes": 138731520
+      }
+    }
+  ],
+  "reference": {
+    "promtool_version": "3.8.0",
+    "archive": "prometheus-3.8.0.linux-amd64.tar.gz",
+    "sha256": "6f451d0331ceb4ae16aefbb2b28762142251fddd7caadd414d030ff55130b25b",
+    "expression_cases": 21,
+    "reference_fixture_passed": true,
+    "numeric_and_non_name_labels_tsink_passed": true,
+    "strict_metric_names_tsink_passed": false,
+    "known_metric_name_mismatch_cases": 6
+  },
+  "limitations": [
+    "Full 201600000-sample target not completed",
+    "No full-history integrity scan",
+    "No high-volume retained-cardinality churn or real-time soak",
+    "No cold-cache control or system page-cache accounting",
+    "No power-loss, disk-full or corruption testing",
+    "No scraper, HTTP API or Grafana integration implemented"
+  ]
+}
