@@ -4,15 +4,24 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-
-[dev-dependencies]
 anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 crc32fast = "=1.5.3"
 fjall = "=3.1.13"
+humantime = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+zstd = "=0.13.3"
+
+[[bin]]
+name = "prom-lite"
+path = "src/main.rs"
+
+[dev-dependencies]
+flate2 = "1"
 tempfile = "3"
 tsink = "=0.10.2"
 ugnos = { version = "=0.6.0", default-features = false }
-zstd = "=0.13.3"

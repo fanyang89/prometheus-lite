@@ -3,21 +3,46 @@
 An experimental, single-binary metrics collector with a dufs-style CLI:
 
 ```sh
-# Intended interface; the collector is not implemented yet.
-prom-lite localhost:9100 localhost:9200 --interval 30s --retention 7d
+cargo build --release --bin prom-lite
+./target/release/prom-lite localhost:9100 localhost:9200 --interval 30s --retention 7d
 ```
 
 Target workload: 10,000 active series, a 30-second scrape interval, and seven
 days of local history (201,600,000 samples). Priorities are bounded resource
 usage, compressed persistent storage, and commonly used PromQL expressions.
 
-## Current stage: embedded-engine feasibility
+## Current stage: minimal collector
 
-This repository currently contains reproducible evaluations of **tsink 0.10.2**,
-**ugnos 0.6.0**, and a **Fjall + compressed chunk prototype**,
-not an operational collector or a Prometheus replacement. No exporter scraping,
-HTTP API, Grafana integration, or UI is implemented yet. The initial `main.rs`
-is still a placeholder.
+`prom-lite <exporters...>` now collects classic text metrics into a dynamic,
+sparse Fjall + zstd store. It supports durable writes/recovery, cardinality and
+scrape limits, automatic expiry, target status and bounded raw-history queries.
+It is **not a Prometheus replacement**: PromQL, Grafana integration, rules,
+remote write and a UI are not implemented.
+
+The API listens on `127.0.0.1:9090` by default; data goes to `./prom-lite-data`.
+Use `--listen` and `--data-dir` to change these. Exporter URLs without a path
+default to `/metrics`; HTTP and HTTPS are supported. Use a **new directory** for
+collector data, not a previous experiment's directory.
+
+```sh
+curl http://127.0.0.1:9090/api/targets
+curl http://127.0.0.1:9090/api/status
+
+# Half-open millisecond range; no PromQL evaluation, interpolation or downsampling.
+end_ms=$(date +%s)000
+start_ms=$((end_ms - 3600000))
+curl -G http://127.0.0.1:9090/api/history \
+  --data-urlencode metric=up \
+  --data-urlencode start_ms="$start_ms" --data-urlencode end_ms="$end_ms"
+```
+
+Read the [collector contract and limits](docs/collector.md) before use. The API
+has **no authentication or TLS**; keep it on a trusted loopback interface.
+
+### Storage feasibility results
+
+Reproducible evaluations of **tsink 0.10.2**, **ugnos 0.6.0**, and the separate
+**fixed-catalog Fjall prototype** remain available:
 
 Current results:
 
@@ -33,15 +58,18 @@ Current results:
   samples after crossing its 512 MiB RSS line; 12 of the 21 targeted PromQL
   cases failed strict reference comparison, including numeric differences.
 
-All evaluation dependencies remain development-only. Seven-day capacity is
-verified only for the prototype's stable, dense, fixed catalog; dynamic/sparse
-scraping and PromQL remain unresolved. Passing diagnostic tests does not imply
-Prometheus compatibility.
+Fjall, zstd and the collector's supporting crates are now runtime dependencies;
+tsink and ugnos remain development-only. The **201.6-million-sample measurement
+belongs only to the fixed-catalog prototype**, not the new collector. Full-load
+seven-day capacity and long-running churn/concurrent-query behavior of the
+dynamic store still need measurement. Passing tests does not imply Prometheus
+compatibility.
 
 ### Checks
 
-The ugnos dependency requires a working `protoc` executable on `PATH` at build
-time (tested with libprotoc 3.19.6), even with its default features disabled.
+The development-only ugnos dependency requires a working `protoc` executable on
+`PATH` for tests/examples (tested with libprotoc 3.19.6), even with its default
+features disabled. Building only the collector binary does not require it.
 
 ```sh
 cargo test --all-targets
@@ -179,6 +207,7 @@ target/release/examples/chunk_probe verify --data-dir ./chunk-full --all
 ```
 
 Use `--all` for full verification; without it, only IDs 0–3 are checked. Expiry
-cannot be undone or move backwards. Sparse scrapes, dynamic/churning series,
-automatic expiry scheduling and production query semantics remain future work.
+cannot be undone or move backwards. This separate probe does not support sparse
+scrapes, dynamic series or automatic expiry; those use the collector's new
+storage format. Neither format implements PromQL semantics.
 See the [design, measurements and limits](docs/fjall-evaluation.md).
