@@ -142,9 +142,22 @@ default loopback address; it is not a hardened public-facing server.
   fresh after process restart; retained samples do not.
 - `GET /api/status`: series/head counts, retention cutoff and backend memory
   counters. Returns 503 if storage is busy; this is not a readiness/liveness API.
-- `GET /api/history?metric=NAME&start_ms=N&end_ms=N[&instance=URL][&limit=N]`:
-  exact metric name and optional exact instance match, half-open raw time range.
+- `GET /api/history?metric=NAME&start_ms=N&end_ms=N[&instance=URL][&labels=JSON][&limit=N]`:
+  exact metric name and optional exact instance/label matches, half-open raw time range.
   Values are strings so NaN/infinities are not silently turned into JSON null.
+
+`labels` is a URL-encoded JSON object of string equality matchers, limited to
+16 KiB and 32 labels. An empty matcher value also matches an absent label.
+All supplied conditions must match. Regex and PromQL selector syntax are not
+supported. For example, narrow a high-cardinality CPU metric without raising
+query resource limits:
+
+```sh
+curl -G http://127.0.0.1:9090/api/history \
+  --data-urlencode metric=node_cpu_seconds_total \
+  --data-urlencode 'labels={"cpu":"0","mode":"idle"}' \
+  --data-urlencode start_ms="$start_ms" --data-urlencode end_ms="$end_ms"
+```
 
 Example response:
 
@@ -157,7 +170,7 @@ matched series, 31 days, 100,000 scanned chunks and 100,000 returned points tota
 (default point limit 10,000). Limit violations fail the whole query rather than
 returning an unmarked partial result. A retained identity can have no points in
 the requested range. Query/ingest/retention access is serialized; queries can
-delay writes. Only equality on metric/instance is available, not arbitrary label
+delay writes. Only equality matchers are available, not regex or PromQL
 selectors. No PromQL endpoints, interpolation, rates, aggregation or downsampling
 are advertised. Invalid requests/limit failures return 400; backend read errors
 are also currently surfaced as history errors, not classified separately.
@@ -199,10 +212,19 @@ cargo test --release --test collector_http collector_binary_high_cardinality_smo
 The load smoke is ignored by default; ordinary HTTP/store tests run with
 `cargo test --all-targets`. The ignored crash-writer helpers are called by their
 regular parent tests. Previous intentionally failing PromQL gates remain ignored.
-At this milestone, all 52 regular tests passed (10 helpers/optional gates/load
+At this milestone, all 54 regular tests passed (10 helpers/optional gates/load
 tests ignored by default), along with Clippy `-D warnings` and formatting checks.
 
-Next gates: dynamic-format seven-day capacity, sustained high-cardinality churn,
+The production-format capacity probe and its interpretation are documented in
+[dynamic-storage-evaluation.md](dynamic-storage-evaluation.md).
+
+Dynamic-format seven-day capacity has now been verified in an accelerated
+storage-only run: all 201.6 million samples passed full fresh-process checks.
+It does not replace the separate real-binary HTTP smoke or establish a wall-clock
+soak. Bulk expiry also verified all 28.8 million retained samples, but did **not**
+promptly reclaim most old file space without forced compaction (about 1.71 GB
+still allocated). Next gates: a bounded compaction/physical-reclamation policy,
+sustained high-cardinality churn,
 concurrent ingestion/query/retention resource measurements, IO/disk-full failure
 injection and a separately validated PromQL evaluator. The historical
 [fixed-catalog measurements](fjall-evaluation.md) and earlier failed engine

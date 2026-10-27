@@ -1,0 +1,96 @@
+{
+  "date": "2026-10-27",
+  "format": "dynamic-v1 (src/store.rs)",
+  "status": "full_target_workload_verified",
+  "environment": {
+    "platform": "linux-x86_64",
+    "cpu": "AMD Ryzen 9 9955HX",
+    "filesystem": "NVMe-backed Btrfs",
+    "rustc": "1.99.1",
+    "profile": "release",
+    "machine_isolated": false,
+    "cold_cache_control": false
+  },
+  "workload": {
+    "series": 10000,
+    "rounds": 20160,
+    "interval_ms": 30000,
+    "samples": 201600000,
+    "labels_per_series": 4,
+    "unique_instance_per_series": true,
+    "value_generator": "examples/support/mod.rs::value",
+    "stable_identities": true,
+    "label_churn": false,
+    "uses_production_append_validation_and_sync_all": true,
+    "bounded_maintenance_invoked_during_seed": true,
+    "soft_rss_stop_mib": 512
+  },
+  "full_seed": {
+    "completed": true,
+    "elapsed_through_close_secs": 516.578604438,
+    "peak_rss_kib_gnu_time": 113320,
+    "logical_bytes_after_close": 1840959657,
+    "allocated_bytes_after_close": 1814249472,
+    "fs_output_units_gnu_time_linux": 82189664,
+    "fs_output_note": "Approximately 512-byte units on Linux, not physical SSD writes",
+    "sampled_rss_bytes_at_12000000_samples": 108683264,
+    "sampled_rss_bytes_after_close": 118587392
+  },
+  "full_verification": {
+    "fresh_process": true,
+    "verified_series": 10000,
+    "verified_samples": 201600000,
+    "remaining_rounds": 20160,
+    "identity_timestamp_count_and_float_bits_exact": true,
+    "reopen_elapsed_secs": 1.05441981,
+    "verification_elapsed_secs": 27.563753217,
+    "peak_rss_kib_gnu_time": 67968,
+    "logical_bytes_after_reopen": 1813661837,
+    "allocated_bytes_after_reopen": 1814319104
+  },
+  "maximum_pending_tail": {
+    "series": 10000,
+    "pending_batches": 119,
+    "recovered_head_points": 1190000,
+    "verified_samples": 1190000,
+    "reopen_elapsed_secs": 1.272454436,
+    "verification_elapsed_secs": 1.13405191,
+    "peak_verification_rss_kib_gnu_time": 67052
+  },
+  "retention": {
+    "keep_rounds": 2880,
+    "removed_chunks": 1440000,
+    "elapsed_through_close_secs": 65.758107831,
+    "peak_rss_kib_gnu_time": 113552,
+    "logical_bytes_after_close": 1772185854,
+    "allocated_bytes_after_close": 1711112192,
+    "all_remaining_samples_verified": true,
+    "verified_remaining_samples": 28800000,
+    "post_cleanup_reopen_elapsed_secs": 0.764763796,
+    "post_cleanup_verification_elapsed_secs": 5.32045755,
+    "post_cleanup_verification_peak_rss_kib_gnu_time": 77012,
+    "post_cleanup_reopen_allocated_bytes": 1711087616,
+    "forced_compaction": false,
+    "prompt_physical_space_reclamation_verified": false
+  },
+  "real_http_binary_smoke": {
+    "test": "collector_binary_high_cardinality_smoke",
+    "series": 10000,
+    "rounds": 125,
+    "all_samples_verified_after_sigkill": 1250000,
+    "latest_run_ingest_elapsed_secs": 7.247011175,
+    "latest_run_ingest_peak_rss_kib_proc": 119592,
+    "latest_run_reopen_ready_secs": 1.164423973,
+    "latest_run_reopened_query_peak_rss_kib_proc": 65152,
+    "note": "Separate real CLI/HTTP test; not the storage-only 201.6-million-sample probe"
+  },
+  "limitations": [
+    "Accelerated stable-identity storage run, not seven days of elapsed operation",
+    "Full capacity probe excludes HTTP parsing and PromQL",
+    "Sustained high-cardinality churn and concurrent query/ingest/expiry remain unmeasured",
+    "Expiry deletes logical data but prompt physical-space reclamation under idle retention is not established",
+    "Process crash tests are not power-loss, disk-full or IO fault injection",
+    "Configured resource thresholds are not hard process/cgroup limits",
+    "System page cache, peak disk usage and physical SSD write amplification were not measured"
+  ]
+}

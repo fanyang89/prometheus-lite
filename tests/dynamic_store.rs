@@ -173,6 +173,32 @@ fn series_limit_can_be_narrowed_by_exact_instance() -> Result<()> {
             .history("dynamic", Some("missing"), 0, 2, 1000)?
             .is_empty()
     );
+    let labels = BTreeMap::from([("id".into(), "0".into())]);
+    ensure!(
+        store
+            .history_matching("dynamic", None, &labels, 0..2, 1000)?
+            .len()
+            == 1
+    );
+    let absent = BTreeMap::from([("absent".into(), String::new())]);
+    ensure!(
+        store
+            .history_matching("dynamic", Some("a"), &absent, 0..2, 1000)?
+            .len()
+            == 1
+    );
+    let missing_id = BTreeMap::from([("id".into(), String::new())]);
+    ensure!(
+        store
+            .history_matching("dynamic", None, &missing_id, 0..2, 1000)?
+            .is_empty()
+    );
+    let invalid = BTreeMap::from([("__name__".into(), "dynamic".into())]);
+    ensure!(
+        store
+            .history_matching("dynamic", None, &invalid, 0..2, 1000)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -187,6 +213,10 @@ fn dynamic_crash_writer() -> Result<()> {
     for round in 0..rounds {
         store.append(round, &[sample((round % 3) as usize, round as f64)])?;
     }
+    let cutoff: u64 = std::env::var("DYNAMIC_CRASH_CUTOFF")
+        .unwrap_or_else(|_| "0".into())
+        .parse()?;
+    store.maintain(cutoff, 1)?;
     std::fs::write(root.join("ack"), b"ready")?;
     loop {
         std::thread::park();
@@ -196,12 +226,13 @@ fn dynamic_crash_writer() -> Result<()> {
 #[cfg(unix)]
 #[test]
 fn acknowledged_sparse_pending_seal_and_tail_survive_sigkill() -> Result<()> {
-    for rounds in [1, 119, 120, 121] {
+    for (rounds, cutoff) in [(1, 0), (119, 0), (120, 0), (121, 0), (125, 121)] {
         let root = tempfile::tempdir()?;
         let mut child = Command::new(std::env::current_exe()?)
             .args(["--exact", "dynamic_crash_writer", "--ignored"])
             .env("DYNAMIC_CRASH_ROOT", root.path())
             .env("DYNAMIC_CRASH_ROUNDS", rounds.to_string())
+            .env("DYNAMIC_CRASH_CUTOFF", cutoff.to_string())
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(15);
         while !root.path().join("ack").exists() {
@@ -219,12 +250,15 @@ fn acknowledged_sparse_pending_seal_and_tail_survive_sigkill() -> Result<()> {
         child.wait()?;
         let store = Store::open(&root.path().join("data"), 10)?;
         let history = store.history("dynamic", None, 0, 1000, 1000)?;
-        ensure!(history.iter().map(|h| h.points.len()).sum::<usize>() == rounds as usize);
+        ensure!(store.cutoff() == cutoff);
+        ensure!(
+            history.iter().map(|h| h.points.len()).sum::<usize>() == (rounds - cutoff) as usize
+        );
         for h in history {
             let id: u64 = h.series.labels["id"].parse()?;
             ensure!(
                 h.points
-                    == (0..rounds)
+                    == (cutoff..rounds)
                         .filter(|round| round % 3 == id)
                         .map(|round| (round, (round as f64).to_string()))
                         .collect::<Vec<_>>()

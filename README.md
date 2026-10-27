@@ -11,13 +11,18 @@ Target workload: 10,000 active series, a 30-second scrape interval, and seven
 days of local history (201,600,000 samples). Priorities are bounded resource
 usage, compressed persistent storage, and commonly used PromQL expressions.
 
-## Current stage: minimal collector
+## MVP: local collector
 
 `prom-lite <exporters...>` now collects classic text metrics into a dynamic,
 sparse Fjall + zstd store. It supports durable writes/recovery, cardinality and
 scrape limits, automatic expiry, target status and bounded raw-history queries.
 It is **not a Prometheus replacement**: PromQL, Grafana integration, rules,
 remote write and a UI are not implemented.
+
+The MVP boundary is a standalone local collector: explicit exporters, bounded
+scrapes, dynamic identities, durable history/recovery, automatic retention and
+bounded raw-history access. Common PromQL is a separate follow-up compatibility
+gate, not silently approximated by this API.
 
 The API listens on `127.0.0.1:9090` by default; data goes to `./prom-lite-data`.
 Use `--listen` and `--data-dir` to change these. Exporter URLs without a path
@@ -38,6 +43,17 @@ curl -G http://127.0.0.1:9090/api/history \
 
 Read the [collector contract and limits](docs/collector.md) before use. The API
 has **no authentication or TLS**; keep it on a trusted loopback interface.
+History queries also accept exact label matches, for example
+`--data-urlencode 'labels={"cpu":"0","mode":"idle"}'`, so a high-cardinality
+metric can be narrowed without raising the query limits.
+
+The production storage format has its own [capacity/recovery probe](docs/dynamic-storage-evaluation.md):
+
+```sh
+cargo build --release --example dynamic_probe
+target/release/examples/dynamic_probe seed --data-dir ./dynamic-full
+target/release/examples/dynamic_probe verify --data-dir ./dynamic-full
+```
 
 ### Storage feasibility results
 
@@ -45,6 +61,13 @@ Reproducible evaluations of **tsink 0.10.2**, **ugnos 0.6.0**, and the separate
 **fixed-catalog Fjall prototype** remain available:
 
 Current results:
+
+- [Production dynamic storage](docs/dynamic-storage-evaluation.md): completed
+  **201.6 million samples** and verified every timestamp, identity and value bit
+  after reopening. Seed peak RSS was **111 MiB** (GNU time); reopened files were
+  about **1.81 GB**. This is an accelerated storage-capacity run, not a seven-day
+  elapsed soak or a PromQL benchmark. The real HTTP binary separately passed a
+  10,000-series / 1.25-million-sample SIGKILL/restart/query smoke test.
 
 - [Fjall + chunk experiment](docs/fjall-evaluation.md): the fixed-catalog
   prototype completed all **201.6 million samples**, then verified every sample
@@ -59,11 +82,15 @@ Current results:
   cases failed strict reference comparison, including numeric differences.
 
 Fjall, zstd and the collector's supporting crates are now runtime dependencies;
-tsink and ugnos remain development-only. The **201.6-million-sample measurement
-belongs only to the fixed-catalog prototype**, not the new collector. Full-load
-seven-day capacity and long-running churn/concurrent-query behavior of the
-dynamic store still need measurement. Passing tests does not imply Prometheus
-compatibility.
+tsink and ugnos remain development-only. The dynamic collector and fixed-catalog
+prototype now have **separate full-capacity measurements**; do not attribute the
+prototype's faster/lower-memory result to the collector. Long-running churn and
+concurrent-query behavior still need measurement. Passing tests does not imply
+Prometheus compatibility.
+
+Retention hides/deletes expired samples, but immediate disk-space reclamation
+is not guaranteed: the bulk-expiry test retained substantial old file space
+pending backend compaction. See the dynamic-storage report for this MVP limit.
 
 ### Checks
 

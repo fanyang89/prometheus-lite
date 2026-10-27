@@ -471,7 +471,38 @@ impl Store {
         end: u64,
         max_points: usize,
     ) -> Result<Vec<History>> {
+        self.history_matching(metric, instance, &BTreeMap::new(), start..end, max_points)
+    }
+
+    pub fn history_matching(
+        &self,
+        metric: &str,
+        instance: Option<&str>,
+        labels: &BTreeMap<String, String>,
+        range: std::ops::Range<u64>,
+        max_points: usize,
+    ) -> Result<Vec<History>> {
         self.healthy()?;
+        // Validate matcher names and size, including empty values (which match absent labels).
+        Series {
+            metric: metric.to_owned(),
+            labels: labels
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        if value.is_empty() {
+                            "x".into()
+                        } else {
+                            value.clone()
+                        },
+                    )
+                })
+                .collect(),
+        }
+        .validate()?;
+        let start = range.start;
+        let end = range.end;
         ensure!(
             start < end && end - start <= 31 * 86400 * 1000 && (1..=100_000).contains(&max_points),
             "invalid range/point limit (maximum 31 days / 100000 points)"
@@ -487,6 +518,9 @@ impl Store {
             if entry.series.metric != metric
                 || instance.is_some_and(|s| {
                     entry.series.labels.get("instance").map(String::as_str) != Some(s)
+                })
+                || labels.iter().any(|(key, value)| {
+                    entry.series.labels.get(key).map_or("", String::as_str) != value
                 })
             {
                 continue;

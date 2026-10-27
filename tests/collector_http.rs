@@ -173,6 +173,20 @@ async fn collects_dynamic_metrics_failures_limits_and_restart() -> Result<()> {
     let counter = history(&client, &base, "counter").await?;
     ensure!(counter["series"][0]["series"]["labels"]["instance"] == url);
     ensure!(counter["series"][0]["series"]["labels"]["exported_instance"] == "original");
+    let selected = json(&client, format!("{base}/api/history?metric=counter&start_ms={}&end_ms={}&labels=%7B%22exported_job%22%3A%22exporter%22%7D", now() - 3600000, now() + 60000)).await?;
+    ensure!(selected["series"].as_array().unwrap().len() == 1);
+    let empty = json(&client, format!("{base}/api/history?metric=counter&start_ms={}&end_ms={}&labels=%7B%22exported_job%22%3A%22missing%22%7D", now() - 3600000, now() + 60000)).await?;
+    ensure!(empty["series"] == serde_json::json!([]));
+    ensure!(
+        client
+            .get(format!(
+                "{base}/api/history?metric=counter&start_ms=1&end_ms=2&labels=%5B%5D"
+            ))
+            .send()
+            .await?
+            .status()
+            == 400
+    );
     exporter.mode.store(1, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut after = old_time;

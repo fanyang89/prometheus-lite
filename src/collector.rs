@@ -265,6 +265,7 @@ struct App {
 struct HistoryQuery {
     metric: String,
     instance: Option<String>,
+    labels: Option<String>,
     start_ms: u64,
     end_ms: u64,
     #[serde(default = "default_limit")]
@@ -293,11 +294,19 @@ async fn history(
     })?;
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        app.store.lock().unwrap().history(
+        let labels = match query.labels {
+            Some(labels) => {
+                ensure!(labels.len() <= 16 * 1024, "label matchers too large");
+                serde_json::from_str::<BTreeMap<String, String>>(&labels)
+                    .context("labels must be a JSON object of string equality matchers")?
+            }
+            None => BTreeMap::new(),
+        };
+        app.store.lock().unwrap().history_matching(
             &query.metric,
             query.instance.as_deref(),
-            query.start_ms,
-            query.end_ms,
+            &labels,
+            query.start_ms..query.end_ms,
             query.limit,
         )
     })
