@@ -51,7 +51,7 @@ on graceful shutdown; acknowledged writes use synchronous atomic commits.
   `scrape_samples_scraped` are reserved: an exporter emitting one fails the
   scrape rather than overwriting collector state.
 - OpenMetrics, exemplars, native histograms, protobuf exposition, UTF-8 quoted
-  metric/label names and PromQL staleness semantics are **not supported**.
+   metric/label names are **not supported**. The collector does not emit stale markers.
 
 Every scrape stores self-metrics. Successful scrapes write `up=1`, duration and
 sample count together with all exporter samples. Network/protocol/parser/limit
@@ -65,8 +65,9 @@ pretending ingestion succeeded. Failed commits fence the storage adapter until
 reopen.
 
 Disappearing series get no fabricated zero or stale-marker sample. Their earlier
-points remain queryable until retention expires. The last value is not implicitly
-carried forward. Cardinality includes all retained identities, not only metrics
+points remain queryable until retention expires. Raw history never carries a value
+forward; PromQL selectors use the engine's five-minute lookback. This is not
+Prometheus scrape-staleness behavior. Cardinality includes all retained identities, not only metrics
 in the most recent scrape.
 
 ## Storage and retention
@@ -165,14 +166,15 @@ Example response:
 {"series":[{"series":{"metric":"up","labels":{"instance":"http://localhost:9100/metrics","job":"prom-lite"}},"points":[[1793110000000,"1"]]}]}
 ```
 
-Limits: one history query at a time (additional queries return 429), at most 100
+Limits: one query at a time shared with PromQL (additional queries return 429), at most 100
 matched series, 31 days, 100,000 scanned chunks and 100,000 returned points total
 (default point limit 10,000). Limit violations fail the whole query rather than
 returning an unmarked partial result. A retained identity can have no points in
 the requested range. Query/ingest/retention access is serialized; queries can
 delay writes. Only equality matchers are available, not regex or PromQL
-selectors. No PromQL endpoints, interpolation, rates, aggregation or downsampling
-are advertised. Invalid requests/limit failures return 400; backend read errors
+selectors on this raw endpoint. Use the separate
+[`/api/v1/query` and `/api/v1/query_range` endpoints](promql.md) for crate-backed
+PromQL evaluation. Invalid history requests/limit failures return 400; backend read errors
 are also currently surfaced as history errors, not classified separately.
 
 ## Validation and remaining work
@@ -212,7 +214,7 @@ cargo test --release --test collector_http collector_binary_high_cardinality_smo
 The load smoke is ignored by default; ordinary HTTP/store tests run with
 `cargo test --all-targets`. The ignored crash-writer helpers are called by their
 regular parent tests. Previous intentionally failing PromQL gates remain ignored.
-At this milestone, all 54 regular tests passed (10 helpers/optional gates/load
+After query integration, all 62 regular tests passed (10 helpers/optional gates/load
 tests ignored by default), along with Clippy `-D warnings` and formatting checks.
 
 The production-format capacity probe and its interpretation are documented in
@@ -226,7 +228,7 @@ promptly reclaim most old file space without forced compaction (about 1.71 GB
 still allocated). Next gates: a bounded compaction/physical-reclamation policy,
 sustained high-cardinality churn,
 concurrent ingestion/query/retention resource measurements, IO/disk-full failure
-injection and a separately validated PromQL evaluator. The historical
+injection and broader PromQL compatibility/resource validation. The historical
 [fixed-catalog measurements](fjall-evaluation.md) and earlier failed engine
 compatibility gates remain unchanged.
 

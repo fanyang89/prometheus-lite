@@ -1,5 +1,6 @@
-//! Minimal collector components. This crate does not implement PromQL.
+//! Persistent collector with a crate-backed PromQL evaluator.
 
 pub mod collector;
 pub mod exposition;
+pub mod promql;
 pub mod store;

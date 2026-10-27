@@ -33,6 +33,8 @@ pub struct History {
     pub points: Vec<(u64, String)>,
 }
 
+pub(crate) type NumericHistory = (Series, Vec<(u64, f64)>);
+
 pub struct Store {
     db: Database,
     meta: Keyspace,
@@ -483,6 +485,10 @@ impl Store {
         max_points: usize,
     ) -> Result<Vec<History>> {
         self.healthy()?;
+        ensure!(
+            (1..=100_000).contains(&max_points),
+            "invalid point limit (maximum 100000 points)"
+        );
         // Validate matcher names and size, including empty values (which match absent labels).
         Series {
             metric: metric.to_owned(),
@@ -501,11 +507,55 @@ impl Store {
                 .collect(),
         }
         .validate()?;
+        let raw = self.read_matching(
+            |series| {
+                series.metric == metric
+                    && instance.is_none_or(|s| {
+                        series.labels.get("instance").map(String::as_str) == Some(s)
+                    })
+                    && labels.iter().all(|(key, value)| {
+                        series.labels.get(key).map_or("", String::as_str) == value
+                    })
+            },
+            range,
+            100,
+            max_points,
+        )?;
+        Ok(raw
+            .into_iter()
+            .map(|(series, points)| History {
+                series,
+                points: points
+                    .into_iter()
+                    .map(|(time, value)| (time, value.to_string()))
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub(crate) fn identities(&self) -> Result<Vec<Series>> {
+        self.healthy()?;
+        Ok(self
+            .entries
+            .values()
+            .map(|entry| entry.series.clone())
+            .collect())
+    }
+
+    // Shared bounded read path; PromQL must retain float bits, including stale NaNs.
+    pub(crate) fn read_matching(
+        &self,
+        matches: impl Fn(&Series) -> bool,
+        range: std::ops::Range<u64>,
+        max_series: usize,
+        max_points: usize,
+    ) -> Result<Vec<NumericHistory>> {
+        self.healthy()?;
         let start = range.start;
         let end = range.end;
         ensure!(
-            start < end && end - start <= 31 * 86400 * 1000 && (1..=100_000).contains(&max_points),
-            "invalid range/point limit (maximum 31 days / 100000 points)"
+            start < end && end - start <= 31 * 86400 * 1000 && (1..=250_000).contains(&max_points),
+            "invalid range/point limit (maximum 31 days / 250000 points)"
         );
         let start = start.max(self.state.cutoff);
         if start >= end {
@@ -515,17 +565,13 @@ impl Store {
         let mut total = 0;
         let mut scanned = 0;
         for (id, entry) in &self.entries {
-            if entry.series.metric != metric
-                || instance.is_some_and(|s| {
-                    entry.series.labels.get("instance").map(String::as_str) != Some(s)
-                })
-                || labels.iter().any(|(key, value)| {
-                    entry.series.labels.get(key).map_or("", String::as_str) != value
-                })
-            {
+            if !matches(&entry.series) {
                 continue;
             }
-            ensure!(result.len() < 100, "query series limit exceeded (100)");
+            ensure!(
+                result.len() < max_series,
+                "query series limit exceeded ({max_series})"
+            );
             let mut points = Vec::new();
             let mut push = |time, value: f64| -> Result<()> {
                 if time >= start && time < end {
@@ -534,7 +580,7 @@ impl Store {
                         points.last().is_none_or(|(previous, _)| *previous < time),
                         "non-increasing stored points"
                     );
-                    points.push((time, value.to_string()));
+                    points.push((time, value));
                     total += 1;
                 }
                 Ok(())
@@ -566,10 +612,7 @@ impl Store {
             for (time, value) in self.heads.get(id).into_iter().flatten() {
                 push(*time, *value)?;
             }
-            result.push(History {
-                series: entry.series.clone(),
-                points,
-            });
+            result.push((entry.series.clone(), points));
         }
         Ok(result)
     }

@@ -263,14 +263,30 @@ async fn collects_dynamic_metrics_failures_limits_and_restart() -> Result<()> {
             .status()
             == 400
     );
-    ensure!(
-        client
-            .get(format!("{base}/api/v1/query?query=up"))
-            .send()
-            .await?
-            .status()
-            == 404
-    );
+    let instant = json(&client, format!("{base}/api/v1/query?query=up")).await?;
+    ensure!(instant["status"] == "success" && instant["data"]["resultType"] == "vector");
+    ensure!(instant["data"]["result"][0]["value"][1] == "0");
+    for (path, expected_status) in [
+        ("query?query=rate(", 400),
+        ("query?query=up&time=NaN", 400),
+        ("query?query=up&time=-1", 400),
+        ("query?query=up&timeout=1s", 400),
+        ("query", 400),
+        ("query_range?query=up&start=0&end=1&step=0", 400),
+        ("query_range?query=up&start=0&end=1001&step=1", 400),
+        ("query?query=unknown_function(up)", 422),
+    ] {
+        let response = client.get(format!("{base}/api/v1/{path}")).send().await?;
+        ensure!(
+            response.status() == expected_status,
+            "{path}: {}",
+            response.status()
+        );
+        let body: Value = serde_json::from_slice(&response.bytes().await?)?;
+        ensure!(
+            body["status"] == "error" && body["errorType"].is_string() && body["error"].is_string()
+        );
+    }
     stop.send(()).ok();
     task.await??;
     exporter.mode.store(1, Ordering::SeqCst);
@@ -284,6 +300,27 @@ async fn collects_dynamic_metrics_failures_limits_and_restart() -> Result<()> {
             .iter()
             .any(|p| p[0] == old_time)
     );
+    let historical = json(
+        &client,
+        format!(
+            "{base}/api/v1/query?query=counter&time={}",
+            old_time as f64 / 1000.0
+        ),
+    )
+    .await?;
+    ensure!(historical["data"]["result"][0]["value"][1] == "1");
+    ensure!(historical["data"]["result"][0]["value"][0].as_f64() == Some(old_time as f64 / 1000.0));
+    let range = json(
+        &client,
+        format!(
+            "{base}/api/v1/query_range?query=sum(counter)&start={}&end={}&step=30s",
+            old_time as f64 / 1000.0,
+            old_time as f64 / 1000.0
+        ),
+    )
+    .await?;
+    ensure!(range["data"]["resultType"] == "matrix");
+    ensure!(range["data"]["result"][0]["values"][0][1] == "1");
     stop.send(()).ok();
     task.await??;
     exporter_task.abort();
@@ -486,6 +523,25 @@ async fn collector_binary_high_cardinality_smoke() -> Result<()> {
             }
         }
     }
+    let last_time = reference_times.as_ref().unwrap().last().unwrap();
+    let promql = json(
+        &client,
+        format!(
+            "{base}/api/v1/query?query=sum(probe_0)&time={}",
+            *last_time as f64 / 1000.0
+        ),
+    )
+    .await?;
+    ensure!(promql["data"]["result"][0]["value"][1] == "495012500");
+    let range = json(
+        &client,
+        format!(
+            "{base}/api/v1/query_range?query=sum(probe_0)&start={0}&end={0}&step=30s",
+            *last_time as f64 / 1000.0
+        ),
+    )
+    .await?;
+    ensure!(range["data"]["result"][0]["values"][0][1] == "495012500");
     let query_peak = process_peak_kib(binary.0.id())?;
     println!(
         "{}",

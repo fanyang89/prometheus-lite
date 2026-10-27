@@ -15,14 +15,16 @@ usage, compressed persistent storage, and commonly used PromQL expressions.
 
 `prom-lite <exporters...>` now collects classic text metrics into a dynamic,
 sparse Fjall + zstd store. It supports durable writes/recovery, cardinality and
-scrape limits, automatic expiry, target status and bounded raw-history queries.
-It is **not a Prometheus replacement**: PromQL, Grafana integration, rules,
-remote write and a UI are not implemented.
+scrape limits, automatic expiry, target status, bounded raw-history queries and
+crate-backed PromQL instant/range queries. It is **not a Prometheus replacement**:
+full compatibility, Grafana integration, rules, remote write and a UI are not implemented.
 
 The MVP boundary is a standalone local collector: explicit exporters, bounded
 scrapes, dynamic identities, durable history/recovery, automatic retention and
-bounded raw-history access. Common PromQL is a separate follow-up compatibility
-gate, not silently approximated by this API.
+bounded query access. PromQL evaluation reuses `tsink =0.10.2` over a replaceable,
+read-only storage adapter; collection/persistence still use Fjall, not tsink's TSDB.
+See [query support and compatibility limits](docs/promql.md), especially the
+known metric-name retention defect in some range functions.
 
 The API listens on `127.0.0.1:9090` by default; data goes to `./prom-lite-data`.
 Use `--listen` and `--data-dir` to change these. Exporter URLs without a path
@@ -32,6 +34,12 @@ collector data, not a previous experiment's directory.
 ```sh
 curl http://127.0.0.1:9090/api/targets
 curl http://127.0.0.1:9090/api/status
+
+curl -G http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=sum(up)'
+curl -G http://127.0.0.1:9090/api/v1/query_range \
+  --data-urlencode 'query=rate(node_cpu_seconds_total[2m])' \
+  --data-urlencode "start=$(date -d '5 minutes ago' +%s)" \
+  --data-urlencode "end=$(date +%s)" --data-urlencode step=30s
 
 # Half-open millisecond range; no PromQL evaluation, interpolation or downsampling.
 end_ms=$(date +%s)000
@@ -82,7 +90,8 @@ Current results:
   cases failed strict reference comparison, including numeric differences.
 
 Fjall, zstd and the collector's supporting crates are now runtime dependencies;
-tsink and ugnos remain development-only. The dynamic collector and fixed-catalog
+Only tsink's evaluator is used at runtime; ugnos remains development-only.
+The dynamic collector and fixed-catalog
 prototype now have **separate full-capacity measurements**; do not attribute the
 prototype's faster/lower-memory result to the collector. Long-running churn and
 concurrent-query behavior still need measurement. Passing tests does not imply
@@ -175,7 +184,7 @@ Important probe properties:
   completed workload. There is no automatic deletion or resume operation.
 - Query boundary checks sample four series families at the first/last round;
   they are not a complete data-integrity scan.
-- Raw PromQL queries currently use the crate's evaluator without admission
+- This historical tsink probe uses the crate's evaluator without admission
   limits. Long queries can use substantial memory; do not expose this probe as
   a service or assume the engine's storage budget limits query allocations.
 

@@ -28,7 +28,7 @@ use crate::store::Store;
 #[command(
     name = "prom-lite",
     version,
-    about = "Small persistent exporter collector (no PromQL yet)"
+    about = "Small persistent exporter collector with bounded PromQL queries"
 )]
 pub struct Config {
     /// Exporter host:port or http(s) URL. Missing path defaults to /metrics.
@@ -320,6 +320,129 @@ async fn targets(State(app): State<App>) -> Json<Vec<Target>> {
     Json(app.targets.lock().unwrap().clone())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstantQuery {
+    query: String,
+    time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeQuery {
+    query: String,
+    start: String,
+    end: String,
+    step: String,
+}
+
+fn promql_error(status: StatusCode, kind: &str, message: impl ToString) -> ApiError {
+    (
+        status,
+        Json(serde_json::json!({"status":"error", "errorType":kind, "error":message.to_string()})),
+    )
+}
+
+fn timestamp_ms(text: &str) -> Result<i64> {
+    if let Ok(seconds) = text.parse::<f64>() {
+        ensure!(
+            seconds.is_finite() && (0.0..=253_402_300_799.0).contains(&seconds),
+            "invalid Unix timestamp"
+        );
+        Ok((seconds * 1000.0).round() as i64)
+    } else {
+        Ok(humantime::parse_rfc3339(text)?
+            .duration_since(UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?)
+    }
+}
+
+fn step_ms(text: &str) -> Result<i64> {
+    let millis = if let Ok(seconds) = text.parse::<f64>() {
+        ensure!(
+            seconds.is_finite() && seconds > 0.0 && seconds <= 31.0 * 86400.0,
+            "invalid step"
+        );
+        (seconds * 1000.0).round() as i64
+    } else {
+        humantime::parse_duration(text)?.as_millis().try_into()?
+    };
+    ensure!(millis > 0, "step must be at least 1ms");
+    Ok(millis)
+}
+
+async fn execute_promql(
+    app: App,
+    query: Result<crate::promql::Query>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let query = query.map_err(|e| promql_error(StatusCode::BAD_REQUEST, "bad_data", e))?;
+    let permit = app.queries.clone().try_acquire_owned().map_err(|_| {
+        promql_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "execution",
+            "one query is already running",
+        )
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        // Only snapshot creation holds the lock; evaluation runs independently of ingestion.
+        let backend = {
+            let store = app
+                .store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("storage lock poisoned"))?;
+            query.snapshot(&store)?
+        };
+        query.execute(backend)
+    })
+    .await
+    .map_err(|e| promql_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e))?
+    .map(Json)
+    .map_err(|e| promql_error(StatusCode::UNPROCESSABLE_ENTITY, "execution", e))
+}
+
+async fn instant_query(
+    State(app): State<App>,
+    query: std::result::Result<Query<InstantQuery>, axum::extract::rejection::QueryRejection>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let query = query
+        .map_err(|e| promql_error(StatusCode::BAD_REQUEST, "bad_data", e))?
+        .0;
+    execute_promql(
+        app,
+        (|| {
+            let time = match query.time {
+                Some(time) => timestamp_ms(&time)?,
+                None => now_ms()?.try_into()?,
+            };
+            crate::promql::Query::new(&query.query, time, time, None)
+        })(),
+    )
+    .await
+}
+
+async fn range_query(
+    State(app): State<App>,
+    query: std::result::Result<Query<RangeQuery>, axum::extract::rejection::QueryRejection>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let query = query
+        .map_err(|e| promql_error(StatusCode::BAD_REQUEST, "bad_data", e))?
+        .0;
+    execute_promql(
+        app,
+        (|| {
+            crate::promql::Query::new(
+                &query.query,
+                timestamp_ms(&query.start)?,
+                timestamp_ms(&query.end)?,
+                Some(step_ms(&query.step)?),
+            )
+        })(),
+    )
+    .await
+}
+
 async fn status(State(app): State<App>) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let store = app
         .store
@@ -435,6 +558,8 @@ pub async fn run(
         }
     });
     let router = Router::new()
+        .route("/api/v1/query", get(instant_query))
+        .route("/api/v1/query_range", get(range_query))
         .route("/api/history", get(history))
         .route("/api/targets", get(targets))
         .route("/api/status", get(status))
@@ -470,6 +595,46 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_time_and_step_validation() -> Result<()> {
+        assert_eq!(timestamp_ms("1.234")?, 1234);
+        assert_eq!(timestamp_ms("1970-01-01T00:00:01.234Z")?, 1234);
+        assert_eq!(step_ms("0.5")?, 500);
+        assert_eq!(step_ms("30s")?, 30000);
+        for value in ["NaN", "inf", "-1", "", "253402300800"] {
+            assert!(timestamp_ms(value).is_err(), "{value}");
+        }
+        for value in ["NaN", "inf", "-1", "0", "500us", ""] {
+            assert!(step_ms(value).is_err(), "{value}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn promql_uses_the_shared_query_admission_gate() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let app = App {
+            store: Arc::new(Mutex::new(Store::open(&root.path().join("data"), 10)?)),
+            targets: Arc::new(Mutex::new(Vec::new())),
+            queries: Arc::new(Semaphore::new(1)),
+        };
+        let permit = app.queries.clone().try_acquire_owned()?;
+        let error = execute_promql(
+            app.clone(),
+            crate::promql::Query::new("1", 1000, 1000, None),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error.1.0["status"], "error");
+        drop(permit);
+        let result = execute_promql(app, crate::promql::Query::new("1", 1000, 1000, None))
+            .await
+            .unwrap();
+        assert_eq!(result.0["data"]["resultType"], "scalar");
+        Ok(())
+    }
 
     #[test]
     fn cli_and_collision_handling() -> Result<()> {
