@@ -13,13 +13,19 @@ usage, compressed persistent storage, and commonly used PromQL expressions.
 
 ## Current stage: embedded-engine feasibility
 
-This repository currently contains reproducible evaluations of **tsink 0.10.2**
-and **ugnos 0.6.0**,
+This repository currently contains reproducible evaluations of **tsink 0.10.2**,
+**ugnos 0.6.0**, and a **Fjall + compressed chunk prototype**,
 not an operational collector or a Prometheus replacement. No exporter scraping,
 HTTP API, Grafana integration, or UI is implemented yet. The initial `main.rs`
 is still a placeholder.
 
-Neither candidate is currently accepted:
+Current results:
+
+- [Fjall + chunk experiment](docs/fjall-evaluation.md): the fixed-catalog
+  prototype completed all **201.6 million samples**, then verified every sample
+  after reopening. Seed peak RSS was about **63 MiB**, with about **1.49 GB**
+  logical files after reopening. This validates the tested storage direction,
+  not a complete TSDB or PromQL implementation.
 
 - [tsink evaluation](docs/tsink-evaluation.md): the 128 MiB storage-budget run
   stopped early; a 2.4-million-sample run peaked around 1 GiB RSS during close.
@@ -27,8 +33,10 @@ Neither candidate is currently accepted:
   samples after crossing its 512 MiB RSS line; 12 of the 21 targeted PromQL
   cases failed strict reference comparison, including numeric differences.
 
-Both crates remain development-only dependencies. Full seven-day capacity is
-unverified; passing diagnostic tests does not imply Prometheus compatibility.
+All evaluation dependencies remain development-only. Seven-day capacity is
+verified only for the prototype's stable, dense, fixed catalog; dynamic/sparse
+scraping and PromQL remain unresolved. Passing diagnostic tests does not imply
+Prometheus compatibility.
 
 ### Checks
 
@@ -150,3 +158,27 @@ all expressions are compatible. The strict test is the compatibility gate.
 Both probes refuse existing seed directories and leave failed runs for diagnosis.
 The query command requires a completed seed and clamps its time range to the
 available history. Neither query adapter has memory/time admission limits.
+
+### Fjall + compressed chunk probe
+
+This prototype stores a fixed catalog once and compresses 120-point per-series
+blocks with zstd. Each scrape is durable before acknowledgement, including
+unsealed tails. Fjall handles the journal, atomic batches, recovery and
+compaction; the application adds only the catalog, chunk layout and pending
+scrape representation. It is not a PromQL evaluator or a general dynamic TSDB.
+
+```sh
+cargo build --release --example chunk_probe
+target/release/examples/chunk_probe seed \
+  --data-dir ./chunk-full --series 10000 --rounds 20160
+target/release/examples/chunk_probe verify --data-dir ./chunk-full --all
+
+# Changes this experimental dataset: retain one day and reclaim old chunks.
+target/release/examples/chunk_probe expire --data-dir ./chunk-full --keep-rounds 2880
+target/release/examples/chunk_probe verify --data-dir ./chunk-full --all
+```
+
+Use `--all` for full verification; without it, only IDs 0–3 are checked. Expiry
+cannot be undone or move backwards. Sparse scrapes, dynamic/churning series,
+automatic expiry scheduling and production query semantics remain future work.
+See the [design, measurements and limits](docs/fjall-evaluation.md).
