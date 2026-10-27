@@ -13,18 +13,27 @@ usage, compressed persistent storage, and commonly used PromQL expressions.
 
 ## Current stage: embedded-engine feasibility
 
-This repository currently contains a reproducible evaluation of **tsink 0.10.2**,
+This repository currently contains reproducible evaluations of **tsink 0.10.2**
+and **ugnos 0.6.0**,
 not an operational collector or a Prometheus replacement. No exporter scraping,
 HTTP API, Grafana integration, or UI is implemented yet. The initial `main.rs`
 is still a placeholder.
 
-See [the evaluation notes](docs/tsink-evaluation.md) for findings and limitations.
-The current result is **not accepted for the low-memory target**: the 128 MiB
-storage-budget run stopped early, and a 2.4-million-sample run with a 256 MiB
-storage budget peaked around 1 GiB RSS during close/compaction. `tsink` remains
-a development-only dependency while alternatives or fixes are evaluated.
+Neither candidate is currently accepted:
+
+- [tsink evaluation](docs/tsink-evaluation.md): the 128 MiB storage-budget run
+  stopped early; a 2.4-million-sample run peaked around 1 GiB RSS during close.
+- [ugnos evaluation](docs/ugnos-evaluation.md): the probe stopped at 420,000
+  samples after crossing its 512 MiB RSS line; 12 of the 21 targeted PromQL
+  cases failed strict reference comparison, including numeric differences.
+
+Both crates remain development-only dependencies. Full seven-day capacity is
+unverified; passing diagnostic tests does not imply Prometheus compatibility.
 
 ### Checks
+
+The ugnos dependency requires a working `protoc` executable on `PATH` at build
+time (tested with libprotoc 3.19.6), even with its default features disabled.
 
 ```sh
 cargo test --all-targets
@@ -32,11 +41,11 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The contract tests cover numeric PromQL results and non-name labels before and
+The tsink contract tests cover numeric PromQL results and non-name labels before and
 after reopening, acknowledged WAL recovery after SIGKILL (Unix), cardinality
 limits, retention visibility, and expired-data/metadata reclamation on restart.
 
-Three contract tests are intentionally ignored:
+Three tsink contract tests are intentionally ignored:
 
 - `optional_promtool_reference`: requires an external reference engine.
 - `strict_promql_metric_name_compatibility`: reproduces a known tsink mismatch.
@@ -56,7 +65,7 @@ cargo test --test tsink_contract strict_promql_metric_name_compatibility \
   -- --ignored --nocapture
 ```
 
-### Storage and query probe
+### tsink storage and query probe
 
 The probe refuses to overwrite an existing data directory. Use a directory on
 the intended storage filesystem; tmpfs is useful for smoke tests, but its write
@@ -106,3 +115,38 @@ Important probe properties:
 - Raw PromQL queries currently use the crate's evaluator without admission
   limits. Long queries can use substantial memory; do not expose this probe as
   a service or assume the engine's storage budget limits query allocations.
+
+### ugnos probe
+
+The probes share deterministic counter/gauge samples and measurement helpers in
+`examples/support/mod.rs`. The ugnos adapter explicitly enables cardinality
+tracking for PromQL enumeration, disables snapshots, uses Gorilla XOR + zstd,
+and flushes each simulated scrape by default. There is no engine memory budget:
+`--rss-stop-mib` is only a soft, between-round Linux high-water RSS check.
+
+```sh
+cargo build --release --example ugnos_probe
+
+# Short persisted history; use a new directory.
+target/release/examples/ugnos_probe seed \
+  --data-dir ./ugnos-short --series 10000 --rounds 24
+target/release/examples/ugnos_probe query --data-dir ./ugnos-short \
+  --range-secs 3600 --step-secs 300
+
+# Attempt full target, stopping early if the soft RSS line is crossed.
+target/release/examples/ugnos_probe seed \
+  --data-dir ./ugnos-full --rounds 20160 --rss-stop-mib 512
+
+# Report all 21 shared query cases, instant/range and before/after restart.
+UGNOS_REPORT=./ugnos-compatibility.json cargo test --test ugnos_contract \
+  report_promql_compatibility -- --ignored --nocapture
+
+# Expected to fail for the pinned version.
+cargo test --test ugnos_contract strict_promql_compatibility -- --ignored
+```
+
+The diagnostic report command succeeds when it produces a report, **not** when
+all expressions are compatible. The strict test is the compatibility gate.
+Both probes refuse existing seed directories and leave failed runs for diagnosis.
+The query command requires a completed seed and clamps its time range to the
+available history. Neither query adapter has memory/time admission limits.
